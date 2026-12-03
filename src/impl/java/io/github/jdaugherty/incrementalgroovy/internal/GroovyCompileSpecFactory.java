@@ -76,7 +76,7 @@ final class GroovyCompileSpecFactory {
         spec.setGroovyCompileOptions(new MinimalGroovyCompileOptions(task.getGroovyOptions()));
         spec.getCompileOptions().setSupportsCompilerApi(true);
         if (options.isIncremental()) {
-            validateIncrementalCompilationOptions(sourceRoots, spec.annotationProcessingConfigured());
+            validateIncrementalCompilationOptions(sourceRoots);
             spec.getCompileOptions().setPreviousCompilationDataFile(task.getPreviousCompilationData().getAsFile().get());
         }
         if (spec.getGroovyCompileOptions().getStubDir() == null) {
@@ -99,13 +99,9 @@ final class GroovyCompileSpecFactory {
         }
     }
 
-    private static void validateIncrementalCompilationOptions(List<File> sourceRoots, boolean annotationProcessingConfigured) {
+    private static void validateIncrementalCompilationOptions(List<File> sourceRoots) {
         if (sourceRoots.isEmpty()) {
             throw new InvalidUserDataException("Unable to infer source roots. Incremental Groovy compilation requires the source roots. Change the configuration of your sources or disable incremental Groovy compilation.");
-        }
-
-        if (annotationProcessingConfigured) {
-            throw new InvalidUserDataException("Enabling incremental compilation and configuring Java annotation processors for Groovy compilation is not allowed. Disable incremental Groovy compilation or remove the Java annotation processor configuration.");
         }
     }
 
