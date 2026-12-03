@@ -254,25 +254,24 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
         };
 
         final boolean shouldProcessAnnotations = shouldProcessAnnotations(spec);
+        final boolean hasClassesToProcess = hasClassesToProcess(spec);
         if (shouldProcessAnnotations) {
             cleanStubDir(stubDir);
-            // If an annotation processor is detected, we need to force Java stub generation, so the we can process annotations on Groovy classes
-            // We are forcing stub generation by tricking the groovy compiler into thinking there are java files to compile.
-            // All java files are just passed to the compile method of the JavaCompiler and aren't processed internally by the Groovy Compiler.
-            // Since we're maintaining our own list of Java files independent of what's passed by the Groovy compiler, adding a non-existent java file
-            // to the sources won't cause any issues.
+        }
+        if (shouldProcessAnnotations || hasClassesToProcess) {
+            // Force Java compilation inside JavaAwareCompilationUnit (before Groovy semantic analysis)
+            // when Groovy stubs must be annotation-processed or when incremental compilation needs
+            // javac to reprocess classesToProcess so regenerated Java classes exist before Groovy resolves them.
             unit.addSources(new File[]{new File("ForceStubGeneration.java")});
         }
         unit.addSources(getSortedSourceFiles(spec));
 
-        final boolean[] javaCompilerExecuted = new boolean[]{false};
         unit.setCompilerFactory(new JavaCompilerFactory() {
             @Override
             public JavaCompiler createCompiler(final CompilerConfiguration config) {
                 return new JavaCompiler() {
                     @Override
                     public void compile(List<String> files, CompilationUnit cu) {
-                        javaCompilerExecuted[0] = true;
                         if (shouldProcessAnnotations) {
                             // In order for the Groovy stubs to have annotation processors invoked against them, they must be compiled as source.
                             // Classes compiled as a result of being on the -sourcepath do not have the annotation processor run against them
@@ -314,20 +313,6 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
 
         try {
             unit.compile();
-            Set<String> classesToProcess = spec.getClassesToProcess();
-            if (!javaCompilerExecuted[0] && classesToProcess != null && !classesToProcess.isEmpty() && spec.annotationProcessingConfigured()) {
-                spec.setSourceFiles(Collections.<File>emptyList());
-                try {
-                    WorkResult javaCompilerResult = javaCompiler.execute(spec);
-                    if (javaCompilerResult instanceof ApiCompilerResult) {
-                        copyJavaCompilerResult((ApiCompilerResult) javaCompilerResult, result);
-                    }
-                } catch (CompilationFailedException e) {
-                    Optional<ApiCompilerResult> partialResult = e.getCompilerPartialResult();
-                    partialResult.ifPresent(partial -> copyJavaCompilerResult(partial, result));
-                    throw new CompilationFailedException(result);
-                }
-            }
             return result;
         } catch (org.codehaus.groovy.control.CompilationFailedException e) {
             if (isFatalException(e)) {
@@ -438,6 +423,11 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
 
     private static boolean shouldProcessAnnotations(GroovyJavaJointCompileSpec spec) {
         return spec.getGroovyCompileOptions().isJavaAnnotationProcessing() && spec.annotationProcessingConfigured();
+    }
+
+    private static boolean hasClassesToProcess(GroovyJavaJointCompileSpec spec) {
+        Set<String> classesToProcess = spec.getClassesToProcess();
+        return classesToProcess != null && !classesToProcess.isEmpty() && spec.annotationProcessingConfigured();
     }
 
     private void applyConfigurationScript(File configScript, CompilerConfiguration configuration) {

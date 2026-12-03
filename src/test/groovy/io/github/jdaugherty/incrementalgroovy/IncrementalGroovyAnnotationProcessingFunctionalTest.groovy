@@ -351,19 +351,20 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         File a = javaSource('@test.Agg("a1") public class AggA {}')
         File b = javaSource('@test.Agg("b1") public class AggB {}')
         File g = groovySource("class G { String msg() { 'one' } }")
+        groovySource("class UsesAgg { int n() { AggRegistry.count() } }")
         compile(gradleVersion)
 
         expect:
         file('impl/build/classes/groovy/main/META-INF/agg-index.txt').readLines() == ['AggA=a1', 'AggB=b1']
         file('impl/build/classes/groovy/main/AggRegistry.class').file
 
-        when: 'an unrelated Groovy file changes'
+        when: 'an unrelated Groovy file changes (zero Java sources in incremental slice, while UsesAgg depends on AggRegistry)'
         takeSnapshot()
         g.text = "class G { String msg() { 'two' } }"
         compile(gradleVersion)
 
-        then: 'G is recompiled and the aggregating outputs are regenerated without recompiling AggA or AggB'
-        recompiledClasses() == ['G', 'AggRegistry'] as Set
+        then: 'AggRegistry is regenerated before Groovy compiles UsesAgg, without recompiling AggA or AggB'
+        recompiledClasses() == ['G', 'AggRegistry', 'UsesAgg'] as Set
         file('impl/build/classes/groovy/main/META-INF/agg-index.txt').readLines() == ['AggA=a1', 'AggB=b1']
 
         when: 'one aggregated Java file changes'
@@ -371,8 +372,8 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         a.text = '@test.Agg("a2") public class AggA {}'
         compile(gradleVersion)
 
-        then: 'only AggA and AggRegistry are recompiled while AggB is reprocessed from bytecode'
-        recompiledClasses() == ['AggA', 'AggRegistry'] as Set
+        then: 'only AggA, AggRegistry, and UsesAgg are recompiled while AggB is reprocessed from bytecode'
+        recompiledClasses() == ['AggA', 'AggRegistry', 'UsesAgg'] as Set
         file('impl/build/classes/groovy/main/META-INF/agg-index.txt').readLines() == ['AggA=a2', 'AggB=b1']
 
         when: 'one aggregated Java file is deleted with no other changes'
@@ -380,14 +381,15 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         assert a.delete()
         compile(gradleVersion)
 
-        then: 'AggA is removed and AggB is reprocessed to update the aggregated outputs'
+        then: 'AggA is removed and AggB is reprocessed to update the aggregated outputs and UsesAgg'
         !file('impl/build/classes/groovy/main/AggA.class').exists()
-        recompiledClasses() == ['AggRegistry'] as Set
+        recompiledClasses() == ['AggRegistry', 'UsesAgg'] as Set
         file('impl/build/classes/groovy/main/META-INF/agg-index.txt').readLines() == ['AggB=b1']
 
-        when: 'the last aggregated Java file is deleted'
+        when: 'the last aggregated Java file and its Groovy consumer are deleted'
         takeSnapshot()
         assert b.delete()
+        assert file('impl/src/main/groovy/UsesAgg.groovy').delete()
         compile(gradleVersion)
 
         then: 'all aggregated outputs are removed'
