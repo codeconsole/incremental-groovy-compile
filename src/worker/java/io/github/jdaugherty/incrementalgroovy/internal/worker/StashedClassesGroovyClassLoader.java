@@ -27,6 +27,7 @@ import java.io.File;
 import java.security.CodeSource;
 import java.security.ProtectionDomain;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The class loader of the AST transformations. A transformation may load classes of the previous output through it rather
@@ -41,28 +42,37 @@ class StashedClassesGroovyClassLoader extends GroovyClassLoader {
     }
 
     private final Map<String, File> stashedClassFiles;
+    private final Set<String> stubbedGroovyClasses;
 
-    StashedClassesGroovyClassLoader(ClassLoader parent, Map<String, File> stashedClassFiles) {
+    StashedClassesGroovyClassLoader(ClassLoader parent, Map<String, File> stashedClassFiles, Set<String> stubbedGroovyClasses) {
         super(parent, null);
         this.stashedClassFiles = stashedClassFiles;
+        this.stubbedGroovyClasses = stubbedGroovyClasses;
     }
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (stubbedGroovyClasses.contains(name) && stashedClassFiles.containsKey(name)) {
+            return StashedClassesClassLoader.defineStashedClass(stashedClassFiles, name, new ClassNotFoundException(name), definer());
+        }
         try {
             return super.findClass(name);
         } catch (ClassNotFoundException e) {
-            return StashedClassesClassLoader.defineStashedClass(stashedClassFiles, name, e, new StashedClassesClassLoader.Definer() {
-                @Override
-                public void definePackage(String packageName) {
-                    StashedClassesGroovyClassLoader.this.definePackage(packageName, null, null, null, null, null, null, null);
-                }
-
-                @Override
-                public Class<?> defineClass(String className, byte[] bytes, CodeSource codeSource) {
-                    return StashedClassesGroovyClassLoader.this.defineClass(className, bytes, 0, bytes.length, new ProtectionDomain(codeSource, null, StashedClassesGroovyClassLoader.this, null));
-                }
-            });
+            return StashedClassesClassLoader.defineStashedClass(stashedClassFiles, name, e, definer());
         }
+    }
+
+    private StashedClassesClassLoader.Definer definer() {
+        return new StashedClassesClassLoader.Definer() {
+            @Override
+            public void definePackage(String packageName) {
+                StashedClassesGroovyClassLoader.this.definePackage(packageName, null, null, null, null, null, null, null);
+            }
+
+            @Override
+            public Class<?> defineClass(String className, byte[] bytes, CodeSource codeSource) {
+                return StashedClassesGroovyClassLoader.this.defineClass(className, bytes, 0, bytes.length, new ProtectionDomain(codeSource, null, StashedClassesGroovyClassLoader.this, null));
+            }
+        };
     }
 }

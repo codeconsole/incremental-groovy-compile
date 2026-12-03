@@ -33,6 +33,7 @@ import java.security.CodeSource;
 import java.security.ProtectionDomain;
 import java.security.cert.Certificate;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The class loader for the compile classpath of an incremental Groovy compilation.
@@ -54,29 +55,38 @@ class StashedClassesClassLoader extends VisitableURLClassLoader {
     }
 
     private final Map<String, File> stashedClassFiles;
+    private final Set<String> stubbedGroovyClasses;
 
-    StashedClassesClassLoader(String name, ClassLoader parent, ClassPath classPath, Map<String, File> stashedClassFiles) {
+    StashedClassesClassLoader(String name, ClassLoader parent, ClassPath classPath, Map<String, File> stashedClassFiles, Set<String> stubbedGroovyClasses) {
         super(name, parent, classPath);
         this.stashedClassFiles = stashedClassFiles;
+        this.stubbedGroovyClasses = stubbedGroovyClasses;
     }
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (stubbedGroovyClasses.contains(name) && stashedClassFiles.containsKey(name)) {
+            return defineStashedClass(stashedClassFiles, name, new ClassNotFoundException(name), definer());
+        }
         try {
             return super.findClass(name);
         } catch (ClassNotFoundException e) {
-            return defineStashedClass(stashedClassFiles, name, e, new Definer() {
-                @Override
-                public void definePackage(String packageName) {
-                    StashedClassesClassLoader.this.definePackage(packageName, null, null, null, null, null, null, null);
-                }
-
-                @Override
-                public Class<?> defineClass(String className, byte[] bytes, CodeSource codeSource) {
-                    return StashedClassesClassLoader.this.defineClass(className, bytes, 0, bytes.length, new ProtectionDomain(codeSource, null, StashedClassesClassLoader.this, null));
-                }
-            });
+            return defineStashedClass(stashedClassFiles, name, e, definer());
         }
+    }
+
+    private Definer definer() {
+        return new Definer() {
+            @Override
+            public void definePackage(String packageName) {
+                StashedClassesClassLoader.this.definePackage(packageName, null, null, null, null, null, null, null);
+            }
+
+            @Override
+            public Class<?> defineClass(String className, byte[] bytes, CodeSource codeSource) {
+                return StashedClassesClassLoader.this.defineClass(className, bytes, 0, bytes.length, new ProtectionDomain(codeSource, null, StashedClassesClassLoader.this, null));
+            }
+        };
     }
 
     /**

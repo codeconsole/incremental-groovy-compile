@@ -633,4 +633,27 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         where:
         gradleVersion << GRADLE_VERSIONS
     }
+
+    def "prefers stashed Groovy bytecode over freshly-written javac stubs when precompiled traits link recompiled classes under javaAnnotationProcessing = true on Gradle #gradleVersion"() {
+        given:
+        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true')
+        isolatingProcessor()
+        File util = groovySource("class Util { static String zone(String id) { id?.trim() } }")
+        groovySource('@test.Iso("z1") class ZoneError extends RuntimeException { String zone() { Util.zone("UTC") } }')
+        groovySource('trait WithZone { private ZoneError error() { new ZoneError() }; String describe() { error().message } }')
+        groovySource('class A implements WithZone { String zone() { Util.zone("UTC") } }')
+        compile(gradleVersion)
+        takeSnapshot()
+
+        when: 'Util changes so ZoneError and A recompile while WithZone stays precompiled (javac writes stub ZoneError.class before trait linking)'
+        util.text = "class Util { static String zone(String id) { id?.trim()?.toUpperCase() } }"
+        compile(gradleVersion)
+
+        then: 'WithZone stays precompiled, incremental compilation succeeds without stub shadowing, and ZoneError outputs are regenerated'
+        recompiledClasses() == ['Util', 'ZoneError', 'ZoneErrorGenerated', 'A'] as Set
+        file('impl/build/classes/groovy/main/META-INF/iso/ZoneError.txt').text.trim() == 'ZoneError=z1'
+
+        where:
+        gradleVersion << GRADLE_VERSIONS
+    }
 }

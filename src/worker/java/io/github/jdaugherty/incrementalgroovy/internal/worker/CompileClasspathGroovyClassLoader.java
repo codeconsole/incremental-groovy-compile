@@ -26,6 +26,7 @@ import org.codehaus.groovy.control.CompilationFailedException;
 
 import java.io.File;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The Groovy class loader over the compile classpath loader, through which the compiler loads classes.
@@ -43,15 +44,17 @@ class CompileClasspathGroovyClassLoader extends GroovyClassLoader {
     }
 
     private final Map<String, File> stashedClassFiles;
+    private final Set<String> stubbedGroovyClasses;
 
-    CompileClasspathGroovyClassLoader(ClassLoader parent, Map<String, File> stashedClassFiles) {
+    CompileClasspathGroovyClassLoader(ClassLoader parent, Map<String, File> stashedClassFiles, Set<String> stubbedGroovyClasses) {
         super(parent, null);
         this.stashedClassFiles = stashedClassFiles;
+        this.stubbedGroovyClasses = stubbedGroovyClasses;
     }
 
     @Override
     public Class<?> loadClass(String name, boolean lookupScriptFiles, boolean preferClassOverScript, boolean resolve) throws ClassNotFoundException, CompilationFailedException {
-        if (stashedClassFiles.containsKey(name) && getResource(StashedClassesClassLoader.classFileName(name)) == null) {
+        if (stashedClassFiles.containsKey(name) && (stubbedGroovyClasses.contains(name) || getResource(StashedClassesClassLoader.classFileName(name)) == null)) {
             throw new ClassNotFoundException(name);
         }
         return super.loadClass(name, lookupScriptFiles, preferClassOverScript, resolve);

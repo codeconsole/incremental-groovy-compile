@@ -80,6 +80,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static java.lang.Boolean.FALSE;
 import static java.lang.Boolean.TRUE;
@@ -194,6 +195,7 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
         }
 
         final Map<String, String> newStubClasses = new HashMap<>();
+        final Set<String> stubbedGroovyClasses = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
         IncrementalCompilationCustomizer customizer = IncrementalCompilationCustomizer.fromSpec(spec, result, newStubClasses);
         customizer.addToConfiguration(configuration);
 
@@ -220,9 +222,9 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
             // using a transforming classloader is only required for older buggy Groovy versions
             classPathLoader = new GroovyCompileTransformingClassLoader(getExtClassLoader(), DefaultClassPath.of(spec.getCompileClasspath()));
         } else {
-            classPathLoader = createCompileClasspathLoader(spec.getCompileClasspath(), stashedClassFiles);
+            classPathLoader = createCompileClasspathLoader(spec.getCompileClasspath(), stashedClassFiles, stubbedGroovyClasses);
         }
-        GroovyClassLoader compileClasspathClassLoader = new CompileClasspathGroovyClassLoader(classPathLoader, stashedClassFiles);
+        GroovyClassLoader compileClasspathClassLoader = new CompileClasspathGroovyClassLoader(classPathLoader, stashedClassFiles, stubbedGroovyClasses);
         GroovySystemLoader compileClasspathLoader = groovySystemLoaderFactory.forClassLoader(classPathLoader);
 
         FilteringClassLoader.Spec groovyCompilerClassLoaderSpec = new FilteringClassLoader.Spec();
@@ -239,7 +241,7 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
         FilteringClassLoader groovyCompilerClassLoader = new FilteringClassLoader(GroovyClassLoader.class.getClassLoader(), groovyCompilerClassLoaderSpec);
 
         // AST transforms need their own class loader that shares compiler classes with the compiler itself
-        final GroovyClassLoader astTransformClassLoader = new StashedClassesGroovyClassLoader(groovyCompilerClassLoader, stashedClassFiles);
+        final GroovyClassLoader astTransformClassLoader = new StashedClassesGroovyClassLoader(groovyCompilerClassLoader, stashedClassFiles, stubbedGroovyClasses);
         // can't delegate to compileClasspathLoader because this would result in ASTTransformation interface
         // (which is implemented by the transform class) being loaded by compileClasspathClassLoader (which is
         // where the transform class is loaded from)
@@ -273,7 +275,7 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
                     @Override
                     public void compile(List<String> files, CompilationUnit cu) {
                         if (spec.incrementalCompilationEnabled()) {
-                            recordNewStubClasses(cu, new CompilationSourceDirs(spec), spec.getDestinationDir(), newStubClasses);
+                            recordStubbedGroovyClasses(cu, new CompilationSourceDirs(spec), spec.getDestinationDir(), newStubClasses, stubbedGroovyClasses);
                         }
                         if (shouldProcessAnnotations) {
                             // In order for the Groovy stubs to have annotation processors invoked against them, they must be compiled as source.
@@ -383,7 +385,7 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
         file.delete();
     }
 
-    private static void recordNewStubClasses(CompilationUnit cu, CompilationSourceDirs sourceDirs, File destinationDir, Map<String, String> newStubClasses) {
+    private static void recordStubbedGroovyClasses(CompilationUnit cu, CompilationSourceDirs sourceDirs, File destinationDir, Map<String, String> newStubClasses, Set<String> stubbedGroovyClasses) {
         if (destinationDir == null) {
             return;
         }
@@ -398,19 +400,20 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
                 continue;
             }
             for (ClassNode classNode : sourceUnit.getAST().getClasses()) {
-                recordNewStubClassNode(classNode, relativePath.get(), destinationDir, newStubClasses);
+                recordStubbedClassNode(classNode, relativePath.get(), destinationDir, newStubClasses, stubbedGroovyClasses);
             }
         }
     }
 
-    private static void recordNewStubClassNode(ClassNode classNode, String relativePath, File destinationDir, Map<String, String> newStubClasses) {
+    private static void recordStubbedClassNode(ClassNode classNode, String relativePath, File destinationDir, Map<String, String> newStubClasses, Set<String> stubbedGroovyClasses) {
         String classFqName = classNode.getName();
+        stubbedGroovyClasses.add(classFqName);
         if (!new File(destinationDir, classFqName.replace('.', '/') + ".class").exists()) {
             newStubClasses.put(classFqName, relativePath);
         }
         Iterator<InnerClassNode> innerClasses = classNode.getInnerClasses();
         while (innerClasses.hasNext()) {
-            recordNewStubClassNode(innerClasses.next(), relativePath, destinationDir, newStubClasses);
+            recordStubbedClassNode(innerClasses.next(), relativePath, destinationDir, newStubClasses, stubbedGroovyClasses);
         }
     }
 
@@ -506,7 +509,7 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
      * but the JVM still needs their class files whenever it links or reflects on a class of the previous compilation that
      * refers to them, see {@link StashedClassesClassLoader}.
      */
-    private static ClassLoader createCompileClasspathLoader(List<File> classpath, Map<String, File> stashedClassFiles) {
+    private static ClassLoader createCompileClasspathLoader(List<File> classpath, Map<String, File> stashedClassFiles, Set<String> stubbedGroovyClasses) {
         ClassPath compileClasspath = DefaultClassPath.of(classpath);
         if (stashedClassFiles.isEmpty()) {
             return new DefaultClassLoaderFactory().createIsolatedClassLoader(COMPILE_CLASSPATH_LOADER_NAME, compileClasspath);
@@ -514,7 +517,7 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
         return new DefaultClassLoaderFactory() {
             @Override
             protected ClassLoader doCreateClassLoader(String name, ClassLoader parent, ClassPath classPath) {
-                return new StashedClassesClassLoader(name, parent, classPath, stashedClassFiles);
+                return new StashedClassesClassLoader(name, parent, classPath, stashedClassFiles, stubbedGroovyClasses);
             }
         }.createIsolatedClassLoader(COMPILE_CLASSPATH_LOADER_NAME, compileClasspath);
     }
