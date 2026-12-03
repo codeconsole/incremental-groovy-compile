@@ -581,4 +581,56 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         where:
         gradleVersion << GRADLE_VERSIONS
     }
+
+    def "cleans stale stubs with keepStubs = true and deletes orphaned stub class files on Groovy compilation failure on Gradle #gradleVersion"() {
+        given:
+        implBuildFile(true, '''
+            groovyOptions.javaAnnotationProcessing = true
+            groovyOptions.keepStubs = true
+        ''')
+        isolatingProcessor()
+        File a = groovySource('@test.Iso("g1") class A { String hello() { "a" } }')
+        File g = groovySource("class G { String msg() { 'one' } }")
+        compile(gradleVersion)
+
+        when: 'an unrelated Groovy file changes while stale stubs remain from keepStubs = true'
+        takeSnapshot()
+        g.text = "class G { String msg() { 'two' } }"
+        compile(gradleVersion)
+
+        then: 'only G is recompiled and A.class is untouched (not overwritten by a stale stub)'
+        recompiledClasses() == ['G'] as Set
+        file('impl/build/classes/groovy/main/META-INF/iso/A.txt').text.trim() == 'A=g1'
+
+        when: 'a brand-new annotated Groovy class with an inner class fails in Groovy semantic analysis after javac compiles its stub'
+        File broken = groovySource('''
+            @test.Iso("broken")
+            class BrokenNew {
+                static class Nested {}
+                void fail() {
+                    UnknownTypeThatDoesNotExist x = null
+                }
+            }
+        ''')
+        runner(gradleVersion, ':impl:compileGroovy').buildAndFail()
+
+        then: 'orphaned stub .class files (including inner classes) and generated AP outputs are rolled back'
+        !file('impl/build/classes/groovy/main/BrokenNew.class').exists()
+        !file('impl/build/classes/groovy/main/BrokenNew$Nested.class').exists()
+        !file('impl/build/classes/groovy/main/BrokenNewGenerated.class').exists()
+        !file('impl/build/classes/groovy/main/META-INF/iso/BrokenNew.txt').exists()
+
+        when: 'the broken source is fixed'
+        broken.text = '@test.Iso("fixed") class BrokenNew { static class Nested {} }'
+        compile(gradleVersion)
+
+        then: 'compilation succeeds incrementally with A still intact'
+        file('impl/build/classes/groovy/main/BrokenNew.class').file
+        file('impl/build/classes/groovy/main/BrokenNew$Nested.class').file
+        file('impl/build/classes/groovy/main/META-INF/iso/BrokenNew.txt').text.trim() == 'BrokenNew=fixed'
+        file('impl/build/classes/groovy/main/META-INF/iso/A.txt').text.trim() == 'A=g1'
+
+        where:
+        gradleVersion << GRADLE_VERSIONS
+    }
 }
