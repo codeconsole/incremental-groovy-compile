@@ -25,6 +25,8 @@ import com.google.common.collect.ImmutableSet;
 import org.gradle.api.file.FileTree;
 import io.github.jdaugherty.incrementalgroovy.internal.StashedClassFiles;
 import org.gradle.api.internal.file.FileOperations;
+import org.gradle.api.internal.tasks.compile.GroovyJavaJointCompileSpec;
+import org.gradle.api.internal.tasks.compile.JavaCompileSpec;
 import org.gradle.internal.file.Deleter;
 import org.gradle.work.FileChange;
 
@@ -84,6 +86,21 @@ public class GroovyRecompilationSpecProvider extends AbstractRecompilationSpecPr
                 examinedClasses.addAll(classesWithJavaSource);
             }
         }
+    }
+
+    @Override
+    protected boolean shouldRecompileInsteadOfReprocess(JavaCompileSpec spec, String typeToReprocess, SourceFileClassNameConverter sourceFileClassNameConverter) {
+        if (super.shouldRecompileInsteadOfReprocess(spec, typeToReprocess, sourceFileClassNameConverter)) {
+            return true;
+        }
+        if (spec instanceof GroovyJavaJointCompileSpec && ((GroovyJavaJointCompileSpec) spec).getGroovyCompileOptions().isJavaAnnotationProcessing()) {
+            for (String sourcePath : sourceFileClassNameConverter.getRelativeSourcePathsThatExist(typeToReprocess)) {
+                if (sourcePath.endsWith(".groovy")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override

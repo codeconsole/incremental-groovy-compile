@@ -89,7 +89,11 @@ abstract class AbstractRecompilationSpecProvider implements RecompilationSpecPro
         collectAllSourcePathsAndIndependentClasses(sourceFileChangeProcessor, recompilationSpec, sourceFileClassNameConverter);
 
         Set<String> typesToReprocess = previous.getTypesToReprocess(recompilationSpec.getClassesToCompile());
-        processTypesToReprocess(typesToReprocess, recompilationSpec, sourceFileClassNameConverter);
+        Set<String> recompiledFromReprocess = processTypesToReprocess(spec, typesToReprocess, recompilationSpec, sourceFileClassNameConverter);
+        if (!recompiledFromReprocess.isEmpty()) {
+            sourceFileChangeProcessor.processAnnotationDependenciesOfIndependentClasses(recompiledFromReprocess, recompilationSpec);
+            collectAllSourcePathsAndIndependentClasses(sourceFileChangeProcessor, recompilationSpec, sourceFileClassNameConverter);
+        }
         addModuleInfoToCompile(recompilationSpec, sourceFileClassNameConverter);
         if (needsStashedClassFiles() && !recompilationSpec.isFullRebuildNeeded()) {
             recompilationSpec.setClassesToLoadFromStash(previous.findClassesReferencedFromOutside(recompilationSpec.getClassesToCompile()));
@@ -217,18 +221,26 @@ abstract class AbstractRecompilationSpecProvider implements RecompilationSpecPro
         return newClasses;
     }
 
-    private static void processTypesToReprocess(Set<String> typesToReprocess, RecompilationSpec spec, SourceFileClassNameConverter sourceFileClassNameConverter) {
+    protected boolean shouldRecompileInsteadOfReprocess(JavaCompileSpec spec, String typeToReprocess, SourceFileClassNameConverter sourceFileClassNameConverter) {
+        return typeToReprocess.endsWith(PACKAGE_INFO_CLASS_NAME) || typeToReprocess.equals(MODULE_INFO_CLASS_NAME);
+    }
+
+    private Set<String> processTypesToReprocess(JavaCompileSpec compileSpec, Set<String> typesToReprocess, RecompilationSpec spec, SourceFileClassNameConverter sourceFileClassNameConverter) {
+        Set<String> newlyCompiledTypes = new LinkedHashSet<>();
         for (String typeToReprocess : typesToReprocess) {
-            if (typeToReprocess.endsWith(PACKAGE_INFO_CLASS_NAME) || typeToReprocess.equals(MODULE_INFO_CLASS_NAME)) {
+            if (shouldRecompileInsteadOfReprocess(compileSpec, typeToReprocess, sourceFileClassNameConverter)) {
                 // Fixes: https://github.com/gradle/gradle/issues/17572
                 // package-info classes cannot be passed as classes to reprocess to the Java compiler.
                 // Therefore, we need to recompile them every time anything changes if they are processed by an aggregating annotation processor.
-                spec.addClassToCompile(typeToReprocess);
+                if (spec.addClassToCompile(typeToReprocess)) {
+                    newlyCompiledTypes.add(typeToReprocess);
+                }
                 spec.addSourcePaths(sourceFileClassNameConverter.getRelativeSourcePaths(typeToReprocess));
             } else {
                 spec.addClassToReprocess(typeToReprocess);
             }
         }
+        return newlyCompiledTypes;
     }
 
     private static void addModuleInfoToCompile(RecompilationSpec spec, SourceFileClassNameConverter sourceFileClassNameConverter) {
