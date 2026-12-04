@@ -25,6 +25,11 @@ Gradle then falls back to a full recompilation, or fails the build
 ([#22519](https://github.com/gradle/gradle/issues/22519), [#22531](https://github.com/gradle/gradle/issues/22531),
 [#22814](https://github.com/gradle/gradle/issues/22814)).
 
+The second reason this project exists is Java annotation processing: stock Gradle disables incremental Groovy
+compilation whenever any `annotationProcessor` dependency is on the source set
+([#9871](https://github.com/gradle/gradle/issues/9871)), forcing a full recompilation on every change — even
+for pure Groovy modules with no `.java` files.
+
 With the plugin:
 
 - The JVM finds the classes being recompiled in their stashed class files, while the compiler still resolves
@@ -39,9 +44,11 @@ With the plugin:
   - With `groovyOptions.javaAnnotationProcessing = false` (the default), pure Groovy compilations stay
     incremental and joint compilations run isolating and aggregating processors incrementally on `.java` sources.
   - With `groovyOptions.javaAnnotationProcessing = true`, isolating and aggregating processors run incrementally
-    against Groovy stubs too; unchanged Groovy types that must be reprocessed by an aggregating processor are
-    recompiled so processors see their stubs consistently, and non-incremental processors fall back cleanly to
-    a full recompilation.
+    against Groovy stubs too, and non-incremental processors fall back cleanly to a full recompilation.
+    With an aggregating processor, unchanged annotated Groovy types are recompiled so processors see their stubs
+    consistently: an edit to one unrelated Groovy file therefore recompiles every annotated Groovy class, any
+    other classes in their source files, and classes that depend on what the processor generates. In setups
+    where many classes are annotated for an aggregating processor, incremental builds get close to full ones.
   - Note: when a processor inspects an unchanged Groovy type that is not being recompiled (for example, a Groovy
     superclass of an annotated Java class in default mode, or an unchanged Groovy superclass of an annotated
     Groovy class), `javac` reads its compiled `.class` file incrementally rather than its stub as in a full
