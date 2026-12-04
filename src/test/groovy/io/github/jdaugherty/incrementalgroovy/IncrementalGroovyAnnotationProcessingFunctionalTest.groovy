@@ -17,18 +17,22 @@ package io.github.jdaugherty.incrementalgroovy
 
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.testkit.runner.GradleRunner
+import spock.lang.IgnoreIf
 import spock.lang.Specification
 import spock.lang.TempDir
 
 import java.nio.file.Files
 import java.nio.file.attribute.FileTime
+import java.util.spi.ToolProvider
 
 /**
  * Verifies incremental Groovy compilation when Java annotation processors are configured on the project
- * (Tier 1: {@code groovyOptions.javaAnnotationProcessing == false}, the default).
+ * (both default mode and {@code groovyOptions.javaAnnotationProcessing = true}).
  */
 class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification {
     static final List<String> GRADLE_VERSIONS = System.getProperty('testedGradleVersions', '').split(',').findAll()
+    static final String LATEST_GRADLE = GRADLE_VERSIONS ? GRADLE_VERSIONS.last() : '9.9.2'
+    static final List<String> GROOVY_VERSIONS = ['localGroovy()', '6.0.1']
 
     @TempDir
     File projectDir
@@ -46,16 +50,18 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         implBuildFile(true)
     }
 
-    void implBuildFile(boolean withPlugin, String extra = '') {
+    void implBuildFile(boolean withPlugin, String extra = '', String groovyVersion = 'localGroovy()', boolean withProcessor = true, String extraDependencies = '') {
+        String groovyDep = groovyVersion.contains('(') ? groovyVersion : "'org.apache.groovy:groovy:${groovyVersion}'"
         file('impl/build.gradle').text = """
             plugins {
                 id 'groovy'
                 ${withPlugin ? "id 'io.github.jdaugherty.incremental-groovy'" : ''}
             }
+            ${groovyVersion != 'localGroovy()' ? 'repositories { mavenCentral() }' : ''}
             dependencies {
-                implementation localGroovy()
-                compileOnly project(':processor')
-                annotationProcessor project(':processor')
+                implementation ${groovyDep}
+                ${withProcessor ? "compileOnly project(':processor')\nannotationProcessor project(':processor')" : ''}
+                ${extraDependencies}
             }
             tasks.withType(GroovyCompile).configureEach {
                 options.incremental = true
@@ -113,6 +119,85 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
 
     Set<String> recompiledClasses() {
         return classFiles().findAll { name, time -> snapshot[name] != time }.keySet()
+    }
+
+    Map<String, String> classFileHashes() {
+        File classesDir = file('impl/build/classes/groovy/main')
+        Map<String, String> files = new TreeMap<>()
+        classesDir.eachFileRecurse { File f ->
+            if (f.file) {
+                files[classesDir.toPath().relativize(f.toPath()).toString()] = f.bytes.md5()
+            }
+        }
+        return files
+    }
+
+    static String javap(File classFile) {
+        StringWriter out = new StringWriter()
+        PrintWriter writer = new PrintWriter(out)
+        ToolProvider.findFirst('javap').get().run(writer, writer, classFile.path)
+        writer.flush()
+        return out.toString()
+    }
+
+    void membersProcessor() {
+        file('processor/src/main/java/test/Members.java').text = '''
+            package test;
+            import java.lang.annotation.*;
+            @Retention(RetentionPolicy.RUNTIME)
+            @Target(ElementType.TYPE)
+            public @interface Members {}
+        '''
+        file('processor/src/main/java/test/MembersProcessor.java').text = '''
+            package test;
+            import java.io.*;
+            import java.util.*;
+            import javax.annotation.processing.*;
+            import javax.lang.model.SourceVersion;
+            import javax.lang.model.element.*;
+            import javax.lang.model.util.ElementFilter;
+            import javax.tools.StandardLocation;
+
+            @SupportedAnnotationTypes("test.Members")
+            public class MembersProcessor extends AbstractProcessor {
+                private final Map<String, String> entries = new TreeMap<>();
+                private final List<Element> origins = new ArrayList<>();
+
+                @Override
+                public SourceVersion getSupportedSourceVersion() {
+                    return SourceVersion.latestSupported();
+                }
+
+                @Override
+                public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                    for (Element element : roundEnv.getElementsAnnotatedWith(Members.class)) {
+                        TypeElement type = (TypeElement) element;
+                        Set<String> names = new TreeSet<>();
+                        for (ExecutableElement method : ElementFilter.methodsIn(type.getEnclosedElements())) {
+                            names.add(method.getSimpleName().toString());
+                        }
+                        entries.put(type.getSimpleName().toString(), names.toString());
+                        origins.add(type);
+                    }
+                    if (roundEnv.processingOver() && !entries.isEmpty()) {
+                        try (Writer w = processingEnv.getFiler()
+                                .createResource(StandardLocation.CLASS_OUTPUT, "", "META-INF/members.txt", origins.toArray(new Element[0]))
+                                .openWriter()) {
+                            for (Map.Entry<String, String> entry : entries.entrySet()) {
+                                w.write(entry.getKey() + " " + entry.getValue() + "\\n");
+                            }
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    }
+                    return true;
+                }
+            }
+        '''
+        file('processor/src/main/resources/META-INF/services/javax.annotation.processing.Processor').text =
+            'test.MembersProcessor\n'
+        file('processor/src/main/resources/META-INF/gradle/incremental.annotation.processors').text =
+            'test.MembersProcessor,aggregating\n'
     }
 
     void isolatingProcessor() {
@@ -513,6 +598,7 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         File a = groovySource('@test.Agg("ga1") class AggA {}')
         File b = groovySource('@test.Agg("gb1") class AggB {}')
         File g = groovySource("class G { String msg() { 'one' } }")
+        groovySource("class Other { String msg() { 'other' } }")
         compile(gradleVersion)
 
         expect:
@@ -524,8 +610,8 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         g.text = "class G { String msg() { 'two' } }"
         compile(gradleVersion)
 
-        then: 'only G and AggRegistry are recompiled while AggA and AggB are reprocessed from bytecode'
-        recompiledClasses() == ['G', 'AggRegistry'] as Set
+        then: 'G and the aggregated Groovy inputs are recompiled/re-stubbed while unannotated Other is untouched'
+        recompiledClasses() == ['G', 'AggA', 'AggB', 'AggRegistry'] as Set
         file('impl/build/classes/groovy/main/META-INF/agg-index.txt').readLines() == ['AggA=ga1', 'AggB=gb1']
 
         when: 'an annotated Groovy file changes'
@@ -533,8 +619,8 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         a.text = '@test.Agg("ga2") class AggA {}'
         compile(gradleVersion)
 
-        then: 'only AggA and AggRegistry are recompiled while AggB is reprocessed from bytecode'
-        recompiledClasses() == ['AggA', 'AggRegistry'] as Set
+        then: 'only the aggregated Groovy inputs and AggRegistry are recompiled while G and Other are untouched'
+        recompiledClasses() == ['AggA', 'AggB', 'AggRegistry'] as Set
         file('impl/build/classes/groovy/main/META-INF/agg-index.txt').readLines() == ['AggA=ga2', 'AggB=gb1']
 
         when: 'one annotated Groovy file is deleted with no other changes'
@@ -542,9 +628,9 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         assert a.delete()
         compile(gradleVersion)
 
-        then: 'AggA is removed and AggB is reprocessed to update the aggregated outputs'
+        then: 'AggA is removed and AggB is re-stubbed to update the aggregated outputs while G and Other are untouched'
         !file('impl/build/classes/groovy/main/AggA.class').exists()
-        recompiledClasses() == ['AggRegistry'] as Set
+        recompiledClasses() == ['AggB', 'AggRegistry'] as Set
         file('impl/build/classes/groovy/main/META-INF/agg-index.txt').readLines() == ['AggB=gb1']
 
         when: 'the last annotated Groovy file is deleted'
@@ -634,26 +720,177 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         gradleVersion << GRADLE_VERSIONS
     }
 
-    def "prefers stashed Groovy bytecode over freshly-written javac stubs when precompiled traits link recompiled classes under javaAnnotationProcessing = true on Gradle #gradleVersion"() {
+    def "a global transformation that loads an unchanged class sees the recompiled superclass rather than its javac stub: #variant (Groovy #groovyVersion)"() {
         given:
-        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true')
-        isolatingProcessor()
+        file('settings.gradle') << "include 'transform'\n"
+        file('transform/build.gradle').text = """
+            plugins { id 'groovy' }
+            ${groovyVersion != 'localGroovy()' ? 'repositories { mavenCentral() }' : ''}
+            dependencies {
+                implementation ${groovyVersion.contains('(') ? groovyVersion : "'org.apache.groovy:groovy:${groovyVersion}'"}
+            }
+        """
+        file('transform/src/main/resources/META-INF/services/org.codehaus.groovy.transform.ASTTransformation').text = 'InspectSuperclass\n'
+        file('transform/src/main/groovy/InspectSuperclass.groovy').text = '''
+            import org.codehaus.groovy.ast.*
+            import org.codehaus.groovy.control.*
+            import org.codehaus.groovy.syntax.SyntaxException
+            import org.codehaus.groovy.transform.*
+
+            @GroovyASTTransformation(phase = CompilePhase.CANONICALIZATION)
+            class InspectSuperclass implements ASTTransformation {
+                void visit(ASTNode[] nodes, SourceUnit source) {
+                    for (FieldNode field : source.AST.classes*.fields.flatten()) {
+                        if (field.type.name == 'Holder' && !field.type.redirect().primaryClassNode) {
+                            Class base = field.type.typeClass.getDeclaredField('child').type.superclass
+                            if (base.getMethod('marker').invoke(null) != 'real') {
+                                source.addError(new SyntaxException("the transformation was handed the javac stub of ${base.name}".toString(), 1, 1))
+                            }
+                        }
+                    }
+                }
+            }
+        '''
+        if (withProcessor) {
+            isolatingProcessor()
+        }
+        implBuildFile(true, config, groovyVersion, withProcessor, "implementation project(':transform')")
         File util = groovySource("class Util { static String zone(String id) { id?.trim() } }")
-        groovySource('@test.Iso("z1") class ZoneError extends RuntimeException { String zone() { Util.zone("UTC") } }')
-        groovySource('trait WithZone { private ZoneError error() { new ZoneError() }; String describe() { error().message } }')
-        groovySource('class A implements WithZone { String zone() { Util.zone("UTC") } }')
-        compile(gradleVersion)
-        takeSnapshot()
+        groovySource("class Base { Holder holder; @Delegate List<String> items = []; static String marker() { 'real' }; String zone() { Util.zone('UTC') } }")
+        groovySource('class Child extends Base {}')
+        groovySource('class Holder { Child child }')
+        if (!withProcessor) {
+            javaSource('public class J { public Object base() { return new Base(); } public String zone() { return Util.zone("x"); } }')
+        }
+        compile(LATEST_GRADLE)
 
-        when: 'Util changes so ZoneError and A recompile while WithZone stays precompiled (javac writes stub ZoneError.class before trait linking)'
+        when:
         util.text = "class Util { static String zone(String id) { id?.trim()?.toUpperCase() } }"
+        compile(LATEST_GRADLE)
+
+        then:
+        noExceptionThrown()
+
+        where:
+        [variant, withProcessor, config, groovyVersion] << [
+            [
+                ['joint compilation', false, ''],
+                ['javaAnnotationProcessing = true', true, 'groovyOptions.javaAnnotationProcessing = true'],
+            ],
+            GROOVY_VERSIONS,
+        ].combinations { List row, String gv -> row + [gv] }
+    }
+
+    @IgnoreIf({ os.windows })
+    def "keeps unrelated files and symlinked directories in a user-configured stubDir on Gradle #gradleVersion"() {
+        given:
+        implBuildFile(true, "groovyOptions.stubDir = file('shared')", 'localGroovy()', false)
+        groovySource('class A {}')
+        file('impl/shared/notes.txt').text = 'notes'
+        file('impl/shared/keep/Keep.java').text = 'class Keep {}'
+        file('outside/data.txt').text = 'data'
+        Files.createSymbolicLink(file('impl/shared/link').toPath(), file('outside').toPath())
+
+        when:
         compile(gradleVersion)
 
-        then: 'WithZone stays precompiled, incremental compilation succeeds without stub shadowing, and ZoneError outputs are regenerated'
-        recompiledClasses() == ['Util', 'ZoneError', 'ZoneErrorGenerated', 'A'] as Set
-        file('impl/build/classes/groovy/main/META-INF/iso/ZoneError.txt').text.trim() == 'ZoneError=z1'
+        then:
+        ['impl/shared/notes.txt', 'impl/shared/keep/Keep.java', 'outside/data.txt']
+            .findAll { !new File(projectDir, it).exists() } == []
 
         where:
         gradleVersion << GRADLE_VERSIONS
+    }
+
+    @IgnoreIf({ os.windows })
+    def "does not compile a locked kept stub over an unchanged Groovy class on Groovy #groovyVersion"() {
+        given:
+        isolatingProcessor()
+        implBuildFile(true, '''
+            groovyOptions.javaAnnotationProcessing = true
+            groovyOptions.keepStubs = true
+        ''', groovyVersion)
+        file('impl/src/main/groovy/pkg/Widget.groovy').text = "package pkg\nclass Widget { String name() { 'widget' } }"
+        File g = groovySource("class G { String msg() { 'one' } }")
+        compile(LATEST_GRADLE)
+        File stubs = new File(projectDir, 'impl/build/tmp/compileIncrementalGroovy/groovy-java-stubs/pkg')
+        assert new File(stubs, 'Widget.java').file && stubs.setWritable(false)
+
+        when:
+        g.text = "class G { String msg() { 'two' } }"
+        compile(LATEST_GRADLE)
+
+        then:
+        javap(file('impl/build/classes/groovy/main/pkg/Widget.class')).readLines().first() == 'Compiled from "Widget.groovy"'
+
+        cleanup:
+        stubs?.setWritable(true)
+
+        where:
+        groovyVersion << GROOVY_VERSIONS
+    }
+
+    def "aggregating processor sees consistent Groovy stub members after an unrelated edit under javaAnnotationProcessing = true on Groovy #groovyVersion"() {
+        given:
+        membersProcessor()
+        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true', groovyVersion)
+        groovySource('@test.Members @groovy.transform.EqualsAndHashCode class Widget { String name }')
+        File g = groovySource("class G { String msg() { 'one' } }")
+        compile(LATEST_GRADLE)
+        List<String> full = file('impl/build/classes/groovy/main/META-INF/members.txt').readLines()
+
+        when:
+        g.text = "class G { String msg() { 'two' } }"
+        compile(LATEST_GRADLE)
+
+        then:
+        file('impl/build/classes/groovy/main/META-INF/members.txt').readLines() == full
+
+        where:
+        groovyVersion << GROOVY_VERSIONS
+    }
+
+    def "rolls back processor outputs when a new annotated Java class fails to compile on Gradle #gradleVersion"() {
+        given:
+        isolatingProcessor()
+        implBuildFile(true)
+        javaSource('@test.Iso("a") public class A {}')
+        groovySource('class G {}')
+        compile(gradleVersion)
+
+        when:
+        javaSource('@test.Iso("n") public class N { int x = "no"; }')
+        runner(gradleVersion, ':impl:compileGroovy').buildAndFail()
+
+        then:
+        [
+            'impl/build/classes/groovy/main/META-INF/iso/N.txt',
+            'impl/build/classes/groovy/main/NGenerated.class',
+            'impl/build/generated/sources/annotationProcessor/groovy/main/NGenerated.java',
+        ].findAll { new File(projectDir, it).exists() } == []
+
+        where:
+        gradleVersion << GRADLE_VERSIONS
+    }
+
+    def "restores previous class files when groovyc fails while writing a new stubbed class on Groovy #groovyVersion"() {
+        given:
+        isolatingProcessor()
+        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true', groovyVersion)
+        File a = groovySource('@test.Iso("a1") class A { static class Nested {} }')
+        compile(LATEST_GRADLE)
+        Map<String, String> before = classFileHashes()
+
+        when:
+        a.text = '@test.Iso("a2") class A { static class Nested {} }'
+        groovySource('@test.Iso("n") class NX { static class Nested {}; class Inner {}; def closure = { 1 } }')
+        file('impl/build/classes/groovy/main/NX$_closure1.class').mkdirs()
+        runner(LATEST_GRADLE, ':impl:compileGroovy').buildAndFail()
+
+        then:
+        classFileHashes() == before
+
+        where:
+        groovyVersion << GROOVY_VERSIONS
     }
 }
