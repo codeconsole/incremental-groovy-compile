@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import java.time.Duration
+
 plugins {
     id 'java-gradle-plugin'
     id 'groovy'
@@ -94,6 +96,7 @@ tasks.named('test', Test) {
     // The Gradle versions the functional tests run the plugin on
     systemProperty 'testedGradleVersions', '9.8.2,9.9.2'
     maxHeapSize = '1g'
+    timeout = Duration.ofMinutes(15)
 }
 
 // Every file carries a license header. The classes derived from Gradle keep Gradle's.

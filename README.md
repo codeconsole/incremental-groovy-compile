@@ -2,8 +2,9 @@
 
 A Gradle plugin that compiles Groovy, and Java together with it, incrementally. Its compiler is made from
 Gradle's own, with the changes proposed to Gradle in
-[gradle/gradle#39622](https://github.com/gradle/gradle/pull/39622), so that builds do not have to wait for a
-Gradle release that has them.
+[gradle/gradle#39622](https://github.com/gradle/gradle/pull/39622) plus incremental Java annotation processing
+support (proposed in [gradle/gradle#40103](https://github.com/gradle/gradle/pull/40103)), so that builds do not
+have to wait for a Gradle release that has them.
 
 This project is not affiliated with or endorsed by Gradle, Inc.
 
@@ -33,6 +34,19 @@ With the plugin:
 - The classes of the compile classpath are compared by their ABI, which leaves out the entries a class has for
   the nested classes of other classes. A dependency whose ABI did not change recompiles nothing, and one whose
   ABI changed recompiles only the classes that use what changed.
+- Java annotation processors (`annotationProcessor` dependencies) are supported incrementally instead of forcing
+  a full recompilation:
+  - With `groovyOptions.javaAnnotationProcessing = false` (the default), pure Groovy compilations stay
+    incremental and joint compilations run isolating and aggregating processors incrementally on `.java` sources.
+  - With `groovyOptions.javaAnnotationProcessing = true`, isolating and aggregating processors run incrementally
+    against Groovy stubs too; unchanged Groovy types that must be reprocessed by an aggregating processor are
+    recompiled so processors see their stubs consistently, and non-incremental processors fall back cleanly to
+    a full recompilation.
+  - Note: when a processor inspects an unchanged Groovy type that is not being recompiled (for example, a Groovy
+    superclass of an annotated Java class in default mode, or an unchanged Groovy superclass of an annotated
+    Groovy class), `javac` reads its compiled `.class` file incrementally rather than its stub as in a full
+    build. Output of processors that depend on stub-only vs. bytecode-only members (such as AST-transformed
+    methods not emitted into stubs) can therefore differ from a clean build in those cases.
 
 ## What it saves
 
@@ -137,10 +151,11 @@ Two things to know:
 
 Gradle has no extension point for its incremental compiler, so the plugin has its own, made from Gradle's:
 
-- The classes of Gradle's Groovy compiler that the fix touches are copied into
-  `io.github.jdaugherty.incrementalgroovy.internal`, with the changes of the pull request applied. Each names the
-  Gradle source file it comes from. The first commits of this repository are the unchanged import and the
-  changes, in that order.
+- The classes of Gradle's Groovy compiler that the plugin touches are copied into
+  `io.github.jdaugherty.incrementalgroovy.internal`, with the changes from
+  [gradle/gradle#39622](https://github.com/gradle/gradle/pull/39622) and the plugin's incremental annotation
+  processing support ([gradle/gradle#40103](https://github.com/gradle/gradle/pull/40103)) applied. Each names
+  the Gradle source file it comes from.
 - Everything else is still Gradle's: the compile spec, the worker daemon, and the Java and Groovy compiler
   classes that are not changed.
 - The compiler shares Guava, ASM and fastutil types with Gradle, which plugins cannot see. It is loaded by a

@@ -8,7 +8,9 @@ licensed under the Apache License, Version 2.0.
 The classes below io.github.jdaugherty.incrementalgroovy.internal that carry
 Gradle's license header are derived from Gradle. Each of them names the Gradle
 source file it comes from. They have been moved to another package, and changed
-to fix incremental Groovy compilation, as proposed to Gradle in
-https://github.com/gradle/gradle/pull/39622.
+to fix incremental Groovy compilation (as proposed to Gradle in
+https://github.com/gradle/gradle/pull/39622) and to add incremental Groovy
+annotation processing support (as proposed in
+https://github.com/gradle/gradle/pull/40103).
 
 This project is not affiliated with or endorsed by Gradle, Inc.
