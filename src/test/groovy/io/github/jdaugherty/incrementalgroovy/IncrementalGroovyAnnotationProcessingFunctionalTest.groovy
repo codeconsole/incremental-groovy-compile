@@ -538,9 +538,9 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         gradleVersion << GRADLE_VERSIONS
     }
 
-    def "compiles Groovy incrementally with javaAnnotationProcessing = true and an isolating processor on Gradle #gradleVersion"() {
+    def "compiles Groovy incrementally with javaAnnotationProcessing = true and an isolating processor on Gradle #gradleVersion (Groovy #groovyVersion)"() {
         given:
-        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true')
+        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true', groovyVersion)
         isolatingProcessor()
         File a = groovySource('@test.Iso("g1") class A {}')
         groovySource('@test.Iso("b1") class B {}')
@@ -588,12 +588,12 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         recompiledClasses().empty
 
         where:
-        gradleVersion << GRADLE_VERSIONS
+        [gradleVersion, groovyVersion] << [GRADLE_VERSIONS, GROOVY_VERSIONS].combinations()
     }
 
-    def "compiles Groovy incrementally with javaAnnotationProcessing = true and an aggregating processor on Gradle #gradleVersion"() {
+    def "compiles Groovy incrementally with javaAnnotationProcessing = true and an aggregating processor on Gradle #gradleVersion (Groovy #groovyVersion)"() {
         given:
-        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true')
+        implBuildFile(true, 'groovyOptions.javaAnnotationProcessing = true', groovyVersion)
         aggregatingProcessor()
         File a = groovySource('@test.Agg("ga1") class AggA {}')
         File b = groovySource('@test.Agg("gb1") class AggB {}')
@@ -644,7 +644,7 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         !file('impl/build/classes/groovy/main/META-INF/agg-index.txt').exists()
 
         where:
-        gradleVersion << GRADLE_VERSIONS
+        [gradleVersion, groovyVersion] << [GRADLE_VERSIONS, GROOVY_VERSIONS].combinations()
     }
 
     def "falls back cleanly to full recompilation with javaAnnotationProcessing = true for a non-incremental processor on Gradle #gradleVersion"() {
@@ -668,7 +668,7 @@ class IncrementalGroovyAnnotationProcessingFunctionalTest extends Specification 
         gradleVersion << GRADLE_VERSIONS
     }
 
-    def "cleans stale stubs with keepStubs = true and deletes orphaned stub class files on Groovy compilation failure on Gradle #gradleVersion"() {
+    def "leaves a kept stub of an unchanged class out of the compilation and deletes orphaned stub class files on Groovy compilation failure on Gradle #gradleVersion"() {
         given:
         implBuildFile(true, '''
             groovyOptions.javaAnnotationProcessing = true
