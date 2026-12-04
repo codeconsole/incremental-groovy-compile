@@ -257,9 +257,6 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
 
         final boolean shouldProcessAnnotations = shouldProcessAnnotations(spec);
         final boolean hasClassesToProcess = hasClassesToProcess(spec);
-        if (spec.incrementalCompilationEnabled() || shouldProcessAnnotations) {
-            cleanStubDir(stubDir);
-        }
         if (shouldProcessAnnotations || hasClassesToProcess) {
             // Force Java compilation inside JavaAwareCompilationUnit (before Groovy semantic analysis)
             // when Groovy stubs must be annotation-processed or when incremental compilation needs
@@ -279,8 +276,9 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
                         }
                         if (shouldProcessAnnotations) {
                             // In order for the Groovy stubs to have annotation processors invoked against them, they must be compiled as source.
-                            // Classes compiled as a result of being on the -sourcepath do not have the annotation processor run against them
-                            Set<File> stubFiles = objectFactory.fileTree().from(stubDir).getFiles();
+                            // Classes compiled as a result of being on the -sourcepath do not have the annotation processor run against them.
+                            // Pass only the stubs generated for the current compilation unit so stale or unrelated files in stubDir are never compiled.
+                            Set<File> stubFiles = collectStubFiles(cu, stubDir);
                             spec.setSourceFiles(Iterables.concat(spec.getSourceFiles(), stubFiles));
                         } else {
                             // When annotation processing isn't required, it's better to add the Groovy stubs as part of the source path.
@@ -363,26 +361,25 @@ public class ApiGroovyCompiler implements org.gradle.language.base.internal.comp
         return false;
     }
 
-    private static void cleanStubDir(File stubDir) {
-        File[] children = stubDir.listFiles();
-        if (children == null) {
-            return;
-        }
-        for (File child : children) {
-            deleteRecursively(child);
-        }
-    }
-
-    private static void deleteRecursively(File file) {
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    deleteRecursively(child);
+    private static Set<File> collectStubFiles(CompilationUnit cu, File stubDir) {
+        Set<File> stubFiles = new LinkedHashSet<File>();
+        Iterator<SourceUnit> sources = cu.iterator();
+        while (sources.hasNext()) {
+            SourceUnit sourceUnit = sources.next();
+            if (sourceUnit.getAST() == null) {
+                continue;
+            }
+            for (ClassNode classNode : sourceUnit.getAST().getClasses()) {
+                if (classNode instanceof InnerClassNode) {
+                    continue;
+                }
+                File stubFile = new File(stubDir, classNode.getName().replace('.', '/') + ".java");
+                if (stubFile.isFile()) {
+                    stubFiles.add(stubFile);
                 }
             }
         }
-        file.delete();
+        return stubFiles;
     }
 
     private static void recordStubbedGroovyClasses(CompilationUnit cu, CompilationSourceDirs sourceDirs, File destinationDir, Map<String, String> newStubClasses, Set<String> stubbedGroovyClasses) {
